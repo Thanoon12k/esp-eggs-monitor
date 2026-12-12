@@ -1,5 +1,7 @@
 # Egg Incubator
 
+> 🌐 **Portfolio:** [see this project in my 3D portfolio](https://thanoon-pro.netlify.app/app/egg-incubator) · [all my work](https://thanoon-pro.netlify.app/)
+
 An ESP32 keeps the eggs warm on its own; the phone app shows how they are doing and changes the settings,
 on the home Wi-Fi or from anywhere over the internet.
 
