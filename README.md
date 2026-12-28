@@ -76,3 +76,7 @@ The incubator controls temperature only. Raise humidity with a water tray, lower
 | `lib/` | Flutter app |
 | `supabase/incubator.sql` | Cloud tables and functions |
 | `tool/make_icon.py` | Draws the app icon and Android launcher icons |
+
+## Optional isolated Play preview build
+
+The full ESP32 app remains the default developer build. A separate clearly labelled offline preview uses simulated values only and does not interact with devices, networks, cloud data, or notification services. Build with `flutter build appbundle --dart-define-from-file=release/play-preview.json`. The preview uses a separate Android manifest stripping Internet/foreground service permissions. Do not list this build as actual monitoring or remote control. Keep real hardware builds outside public distribution until device protocol and cloud authorization are secured and independently tested.

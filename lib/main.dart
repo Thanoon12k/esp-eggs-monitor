@@ -10,11 +10,13 @@ import 'home.dart';
 import 'monitor.dart';
 import 'setup.dart';
 import 'strings.dart';
+import 'play_preview.dart';
 
 final incubator = Incubator();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (playPreview) { runApp(const IncubatorPreview()); return; }
   FlutterForegroundTask.initCommunicationPort();
   final prefs = await SharedPreferences.getInstance();
   lang.value = prefs.getString('lang') ?? (Platform.localeName.startsWith('ar') ? 'ar' : 'en');

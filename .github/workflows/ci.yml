@@ -27,3 +27,31 @@ jobs:
           mpy-cross firmware/main.py
           mpy-cross firmware/config.py
           python -m py_compile firmware/installer.py
+
+  play-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter test test/play_preview_test.dart
+      - run: flutter build apk --release --dart-define-from-file=release/play-preview.json
+      - name: Verify preview cannot access network or special monitoring permissions
+        shell: bash
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKA=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' | head -1)
+          test -x "$APKA"
+          "$APKA" manifest permissions "$APK" | tee /tmp/preview-permissions.txt
+          if grep -E 'android.permission.(INTERNET|FOREGROUND_SERVICE|USE_FULL_SCREEN_INTENT|POST_NOTIFICATIONS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|WAKE_LOCK|CAMERA|RECORD_AUDIO)' /tmp/preview-permissions.txt; then
+            echo 'Unexpected preview permission'
+            exit 1
+          fi
