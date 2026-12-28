@@ -1,10 +1,19 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val isPlayPreview = (project.findProperty("dart-defines") as? String)?.split(',')?.any { encoded ->
+    try { String(Base64.getDecoder().decode(encoded), Charsets.UTF_8) == "PLAY_PREVIEW=true" } catch (_: Exception) { false }
+} ?: false
+
 android {
+    if (isPlayPreview) {
+        sourceSets.getByName("main").manifest.srcFile("src/playPreview/AndroidManifest.xml")
+    }
     namespace = "com.thanoon.egg_incubator"
     // flutter_local_notifications needs compileSdk 36 or newer
     compileSdk = maxOf(flutter.compileSdkVersion, 36)
