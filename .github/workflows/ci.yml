@@ -26,4 +26,54 @@ jobs:
           pip install mpy-cross
           mpy-cross firmware/main.py
           mpy-cross firmware/config.py
+          mpy-cross firmware/secure_transport.py
+          python -m unittest discover -s tests -p 'test_*.py'
           python -m py_compile firmware/installer.py
+
+  secure-db:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: egg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: test
+      PGDATABASE: egg_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -c "create role anon; create role authenticated; create schema extensions;"
+          psql -f supabase/secure_v3.sql -v ON_ERROR_STOP=1
+          psql -f tests/secure_db.sql -v ON_ERROR_STOP=1
+
+  secure-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build apk --release
+      - name: Verify prohibited permissions and cleartext setting
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKA=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/apkanalyzer' | head -1)
+          "$APKA" manifest permissions "$APK" | tee /tmp/perms
+          if grep -E 'android.permission.(USE_FULL_SCREEN_INTENT|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|RECEIVE_BOOT_COMPLETED)' /tmp/perms; then exit 1; fi
+          "$APKA" manifest print "$APK" | grep -q 'usesCleartextTraffic="false"'

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -29,7 +30,7 @@ class AdminError implements Exception {
 
 Future<dynamic> rpc(String fn, Map<String, dynamic> body, {Duration timeout = const Duration(seconds: 8)}) async {
   final r = await http
-      .post(Uri.parse('$cloudUrl/rest/v1/rpc/$fn'),
+      .post(Uri.parse('$cloudUrl/rest/v1/rpc/${fn.replaceFirst("incubator_", "egg_secure_")}'),
           headers: {'apikey': cloudKey, 'Content-Type': 'application/json'}, body: jsonEncode(body))
       .timeout(timeout);
   if (r.statusCode != 200) {
@@ -37,21 +38,17 @@ Future<dynamic> rpc(String fn, Map<String, dynamic> body, {Duration timeout = co
     if (msg.contains('wrong')) throw AdminError('wrong');
     if (msg.contains('locked')) throw AdminError('locked');
     if (msg.contains('no admin')) throw AdminError('none');
-    throw HttpException('${r.statusCode} $msg');
+    throw HttpException('HTTP ${r.statusCode}');
   }
-  return jsonDecode(r.body);
+  final value = jsonDecode(r.body);
+  if (value is String && ['wrong', 'locked', 'none', 'invalid'].contains(value)) { throw AdminError(value); }
+  return value;
 }
 
-/// GET http://host/api/state; null when nothing answers.
-Future<Map<String, dynamic>?> probe(String host, {Duration timeout = const Duration(seconds: 2)}) async {
-  try {
-    final r = await http.get(Uri.parse('http://$host/api/state')).timeout(timeout);
-    if (r.statusCode != 200) return null;
-    final j = jsonDecode(r.body);
-    if (j is Map<String, dynamic> && j['key'] is String) return j;
-  } catch (_) {}
-  return null;
-}
+// Credentials are stored in the platform keystore; never in SharedPreferences.
+const secureStorage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+Future<String> storedReaderKey() async => await secureStorage.read(key: 'egg_v3_reader') ?? '';
+bool validReaderKey(String value) => RegExp(r'^[0-9a-f]{64}$').hasMatch(value);
 
 /// The incubator as the phone sees it: readings from the ESP32 (directly on the home Wi-Fi, or
 /// through the cloud), plus batches and shared settings from the cloud. The admin's edits wait in
@@ -130,9 +127,13 @@ class Incubator extends ChangeNotifier {
   Future<void> load() async {
     _prefs = await SharedPreferences.getInstance();
     final p = _prefs!;
-    key = p.getString('key') ?? '';
-    addr = p.getString('addr') ?? '';
-    pin = p.getString('pin') ?? '';
+    // v2 exposed device keys on the LAN; never import them into v3.
+    await p.remove('key');
+    await p.remove('pin');
+    await p.remove('addr');
+    key = await storedReaderKey();
+    addr = '';
+    pin = '';
     hasAdmin = p.getBool('has_admin') ?? false;
     try {
       state = Map<String, dynamic>.from(jsonDecode(p.getString('state') ?? '{}') as Map);
@@ -168,10 +169,7 @@ class Incubator extends ChangeNotifier {
   void _save() {
     final p = _prefs;
     if (p == null) return;
-    p.setString('key', key);
-    p.setString('addr', addr);
     p.setString('state', jsonEncode(state));
-    p.setString('pin', pin);
     p.setBool('has_admin', hasAdmin);
     p.setString('batches', jsonEncode([
       for (final b in _cloudBatches.values) {'id': b.id, 'data': b.toJson()}
@@ -189,10 +187,8 @@ class Incubator extends ChangeNotifier {
     if (_busy || !paired) return;
     _busy = true;
     try {
-      final local = addr.isNotEmpty && await _refreshLocal();
-      // The cloud also carries batches, so ask it every few rounds even when the ESP32 answers.
-      final cloud = (!local || _ticks % 10 == 0) && await _refreshCloud(updateState: !local);
-      link = local ? Link.local : (cloud ? Link.cloud : Link.offline);
+      final cloud = await _refreshCloud();
+      link = cloud ? Link.cloud : Link.offline;
       if (cloud) await flush();
       if (DateTime.now().difference(_historyAt) > const Duration(minutes: 5)) await loadHistory();
     } finally {
@@ -201,23 +197,13 @@ class Incubator extends ChangeNotifier {
     }
   }
 
-  // ---- Local (home Wi-Fi) ---------------------------------------------------------
-
-  Future<bool> _refreshLocal() async {
-    final j = await probe(addr);
-    if (j == null || j['key'] != key) return false;
-    state = j;
-    seenAt = DateTime.now();
-    pending = false;
-    _save();
-    return true;
-  }
-
   // ---- Cloud -------------------------------------------------------------------------
 
   Future<bool> _refreshCloud({bool updateState = true}) async {
     try {
-      final j = await rpc('incubator_get', {'p_key': key});
+      final requestedKey = key;
+      final j = await rpc('incubator_get', {'p_key': requestedKey});
+      if (key != requestedKey) return false;
       cloudOk = j is Map;
       if (j is! Map) return false;
       if (updateState) {
@@ -233,8 +219,6 @@ class Incubator extends ChangeNotifier {
       _setBatches(j['batches']);
       app = Map<String, dynamic>.from((j['app'] as Map?) ?? const {});
       appUpdated = (j['app_updated'] as num?)?.toInt() ?? 0;
-      final ip = state['ip'];
-      if (ip is String && ip.isNotEmpty && ip != addr) addr = ip; // try it directly next time
       _save();
       return true;
     } catch (_) {
@@ -272,19 +256,6 @@ class Incubator extends ChangeNotifier {
         return;
       }
     } catch (_) {}
-    if (addr.isEmpty) return;
-    try {
-      final r = await http.get(Uri.parse('http://$addr/api/history')).timeout(const Duration(seconds: 3));
-      final j = jsonDecode(r.body) as Map;
-      final ts = (j['t'] as List).cast<num>(), hs = (j['h'] as List).cast<num>();
-      final step = (j['step'] as num).toInt();
-      final now = DateTime.now();
-      history = [
-        for (var i = 0; i < ts.length; i++)
-          Reading(now.subtract(Duration(seconds: step * (ts.length - 1 - i))), ts[i].toDouble(), hs[i].toDouble()),
-      ];
-      _historyAt = now;
-    } catch (_) {}
   }
 
   // ---- Admin -------------------------------------------------------------------------
@@ -315,6 +286,8 @@ class Incubator extends ChangeNotifier {
     final String res;
     try {
       res = await rpc('incubator_set_pin', {'p_key': key, 'p_old': pin, 'p_new': newPin}) as String;
+    } on AdminError {
+      rethrow;
     } catch (_) {
       throw AdminError('offline');
     }
@@ -344,18 +317,6 @@ class Incubator extends ChangeNotifier {
     state = {...state, 's': {...settings, ...patch}};
     notifyListeners();
     try {
-      if (link == Link.local) {
-        final r = await http
-            .post(Uri.parse('http://$addr/api/settings'),
-                headers: {'Content-Type': 'application/json'}, body: jsonEncode(patch))
-            .timeout(const Duration(seconds: 4));
-        if (r.statusCode == 200) {
-          state = jsonDecode(r.body) as Map<String, dynamic>;
-          _save();
-          notifyListeners();
-          return true;
-        }
-      }
       await rpc('incubator_admin_command', {'p_key': key, 'p_pin': pin, 'p_patch': patch});
       pending = true;
       _save();
@@ -447,69 +408,37 @@ class Incubator extends ChangeNotifier {
     }
   }
 
-  // ---- Pairing ---------------------------------------------------------------------
-
-  /// Looks for an incubator: its own setup Wi-Fi, its name on the network, the last known address,
-  /// then every address on the phone's Wi-Fi network. Returns the host and its state.
-  static Future<(String, Map<String, dynamic>)?> discover(String lastAddr) async {
-    for (final host in ['192.168.4.1', 'incubator.local', if (lastAddr.isNotEmpty) lastAddr]) {
-      final j = await probe(host, timeout: const Duration(seconds: 3));
-      if (j != null) return (host, j);
-    }
-    final prefixes = <String>{};
+  // ---- Pairing via provisioned reader token and verified HTTPS only --------------------
+  Future<bool> pair(String newKey) async {
+    final candidate = newKey.trim().toLowerCase();
+    if (!validReaderKey(candidate)) return false;
     try {
-      for (final ni in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
-        for (final a in ni.addresses) {
-          final p = a.address.split('.');
-          if (!a.isLoopback && p.length == 4 && _isPrivate(p)) prefixes.add('${p[0]}.${p[1]}.${p[2]}');
-        }
-      }
-    } catch (_) {}
-    for (final prefix in prefixes) {
-      for (var start = 1; start < 255; start += 64) {
-        final batch = [for (var i = start; i < start + 64 && i < 255; i++) '$prefix.$i'];
-        final results = await Future.wait(
-            // The incubator can be busy for a few seconds while it reports to the cloud.
-            batch.map((h) async => (h, await probe(h, timeout: const Duration(seconds: 4)))));
-        for (final (h, j) in results) {
-          if (j != null) return (h, j);
-        }
-      }
-    }
-    return null;
-  }
-
-  static bool _isPrivate(List<String> p) {
-    final a = int.tryParse(p[0]) ?? 0, b = int.tryParse(p[1]) ?? 0;
-    return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
-  }
-
-  /// Tells an incubator in setup mode (its own Wi-Fi) which home Wi-Fi to join.
-  static Future<bool> sendWifi(String host, String ssid, String pass) async {
-    try {
-      final r = await http
-          .post(Uri.parse('http://$host/api/wifi'),
-              headers: {'Content-Type': 'application/json'}, body: jsonEncode({'ssid': ssid, 'pass': pass}))
-          .timeout(const Duration(seconds: 5));
-      return r.statusCode == 200;
+      final result = await rpc('incubator_get', {'p_key': candidate});
+      if (result is! Map) return false;
+      await _prefs?.remove('mon_seen_v3');
+      await secureStorage.write(key: 'egg_v3_reader', value: candidate);
+      key = candidate;
+      addr = '';
+      pin = '';
+      state = {};
+      seenAt = null;
+      history = [];
+      _historyAt = DateTime(2000);
+      _cloudBatches = {};
+      _outbox = {};
+      _outboxApp = null;
+      app = {};
+      _save();
+      notifyListeners();
+      start();
+      return true;
     } catch (_) {
       return false;
     }
   }
 
-  void pair(String newKey, {String host = '', Map<String, dynamic>? found}) {
-    key = newKey.trim();
-    addr = host == '192.168.4.1' ? '' : host; // the setup address goes away once it joins the home Wi-Fi
-    state = found ?? {};
-    seenAt = found != null ? DateTime.now() : null;
-    history = [];
-    _historyAt = DateTime(2000);
-    _save();
-    notifyListeners();
-    start();
-  }
-
-  void forget() {
+  Future<void> forget() async {
+    await secureStorage.delete(key: 'egg_v3_reader');
     _timer?.cancel();
     key = '';
     addr = '';
@@ -523,7 +452,7 @@ class Incubator extends ChangeNotifier {
     _outboxApp = null;
     app = {};
     link = Link.offline;
-    for (final k in ['key', 'addr', 'state', 'pin', 'has_admin', 'batches', 'app', 'outbox', 'outbox_app']) {
+    for (final k in ['key', 'addr', 'state', 'pin', 'has_admin', 'batches', 'app', 'outbox', 'outbox_app', 'mon_seen_v3','alarm_v3']) {
       _prefs?.remove(k);
     }
     notifyListeners();

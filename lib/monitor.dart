@@ -32,8 +32,8 @@ NotificationDetails get alarmDetails => NotificationDetails(
         category: AndroidNotificationCategory.alarm,
         audioAttributesUsage: AudioAttributesUsage.alarm,
         sound: const UriAndroidNotificationSound('content://settings/system/alarm_alert'),
-        fullScreenIntent: true,
-        visibility: NotificationVisibility.public,
+        fullScreenIntent: false,
+        visibility: NotificationVisibility.private,
         enableVibration: true,
         vibrationPattern: Int64List.fromList([0, 800, 400, 800, 400, 800]),
         additionalFlags: Int32List.fromList([4]), // FLAG_INSISTENT: keep ringing
@@ -67,8 +67,8 @@ void initMonitorService() {
     iosNotificationOptions: const IOSNotificationOptions(showNotification: false, playSound: false),
     foregroundTaskOptions: ForegroundTaskOptions(
       eventAction: ForegroundTaskEventAction.repeat(20000),
-      autoRunOnBoot: true,
-      autoRunOnMyPackageReplaced: true,
+      autoRunOnBoot: false,
+      autoRunOnMyPackageReplaced: false,
       allowWakeLock: true,
       allowWifiLock: true,
     ),
@@ -79,7 +79,7 @@ void initMonitorService() {
 Future<void> syncMonitorService({bool askPermissions = false}) async {
   if (!Platform.isAndroid) return;
   final prefs = await SharedPreferences.getInstance();
-  final paired = (prefs.getString('key') ?? '').isNotEmpty;
+  final paired = (await storedReaderKey()).isNotEmpty;
   final enabled = loadAlarmPrefs(prefs).enabled;
   final running = await FlutterForegroundTask.isRunningService;
   if (!paired || !enabled) {
@@ -90,9 +90,10 @@ Future<void> syncMonitorService({bool askPermissions = false}) async {
     if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
       await FlutterForegroundTask.requestNotificationPermission();
     }
-    if (!await FlutterForegroundTask.isIgnoringBatteryOptimizations) {
-      await FlutterForegroundTask.requestIgnoreBatteryOptimization();
-    }
+  }
+  if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
+    if (running) await FlutterForegroundTask.stopService();
+    return;
   }
   if (running) return;
   await FlutterForegroundTask.startService(
@@ -107,15 +108,17 @@ Future<void> syncMonitorService({bool askPermissions = false}) async {
 
 AlarmPrefs loadAlarmPrefs(SharedPreferences p) {
   try {
-    return AlarmPrefs.fromJson(Map<String, dynamic>.from(jsonDecode(p.getString('alarm') ?? '{}') as Map));
+    final data = p.getString('alarm_v3');
+    if (data == null) return AlarmPrefs()..enabled = false;
+    return AlarmPrefs.fromJson(Map<String, dynamic>.from(jsonDecode(data) as Map));
   } catch (_) {
-    return AlarmPrefs();
+    return AlarmPrefs()..enabled = false;
   }
 }
 
 Future<void> saveAlarmPrefs(AlarmPrefs a) async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('alarm', jsonEncode(a.toJson()));
+  await p.setString('alarm_v3', jsonEncode(a.toJson()));
   FlutterForegroundTask.sendDataToTask('reload');
 }
 
@@ -204,36 +207,26 @@ class MonitorHandler extends TaskHandler {
       final p = _prefs!;
       await p.reload();
       lang.value = p.getString('lang') ?? lang.value;
-      final key = p.getString('key') ?? '';
+      final key = await storedReaderKey();
       if (key.isEmpty) return;
       final a = loadAlarmPrefs(p);
       if (!a.enabled) {
         await FlutterForegroundTask.stopService();
         return;
       }
-      final addr = p.getString('addr') ?? '';
 
       // Readings: the ESP32 directly, else the cloud.
       Map<String, dynamic>? state;
       DateTime? seenAt;
       List<Batch> batches = _cachedBatches(p);
       var turnTimes = _cachedTurnTimes(p);
-      if (addr.isNotEmpty) {
-        final j = await probe(addr, timeout: const Duration(seconds: 4));
-        if (j != null && j['key'] == key) {
-          state = j;
-          seenAt = DateTime.now();
-        }
-      }
       try {
         final j = await rpc('incubator_get', {'p_key': key});
         if (j is Map) {
-          if (state == null) {
-            state = Map<String, dynamic>.from(j['state'] as Map);
-            final seen = DateTime.tryParse('${j['seen_at']}');
-            final now = DateTime.tryParse('${j['now']}');
-            if (seen != null && now != null) seenAt = DateTime.now().subtract(now.difference(seen));
-          }
+          state = Map<String, dynamic>.from(j['state'] as Map);
+          final seen = DateTime.tryParse('${j['seen_at']}');
+          final now = DateTime.tryParse('${j['now']}');
+          if (seen != null && now != null) seenAt = DateTime.now().subtract(now.difference(seen));
           batches = [
             for (final r in (j['batches'] as List? ?? const []))
               if (r is Map && r['data'] is Map)
@@ -245,9 +238,9 @@ class MonitorHandler extends TaskHandler {
       } catch (_) {}
       if (state == null && seenAt == null) {
         // Neither the ESP32 nor the cloud answered: the phone itself is offline. Use the last report.
-        seenAt = DateTime.tryParse(p.getString('mon_seen') ?? '');
+        seenAt = DateTime.tryParse(p.getString('mon_seen_v3') ?? '');
       } else if (seenAt != null) {
-        p.setString('mon_seen', seenAt.toIso8601String());
+        p.setString('mon_seen_v3', seenAt.toIso8601String());
       }
 
       final s = state ?? const <String, dynamic>{};

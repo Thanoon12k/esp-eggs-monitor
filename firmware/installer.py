@@ -3,16 +3,16 @@
 # Needs only Python; it installs esptool + mpremote + pyserial (~5 MB) and downloads
 # MicroPython (~1.7 MB) the first time.
 
-import importlib.util, json, os, queue, re, subprocess, sys, threading, time, urllib.request
+import importlib.util, json, os, queue, re, subprocess, sys, threading, time, urllib.request, tempfile
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 SETTINGS = os.path.join(HERE, "installer_settings.json")
 FW_PAGE = "https://micropython.org/download/ESP32_GENERIC/"
 FW_FALLBACK = "https://micropython.org/resources/firmware/ESP32_GENERIC-20260824-v1.29.0.bin"
-BOARD_FILES = ["config.py", "main.py"]
+BOARD_FILES = ["config.py", "main.py", "secure_transport.py"]
 
 PY = sys.executable
 if PY.lower().endswith("pythonw.exe"):
@@ -35,7 +35,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Incubator installer")
-        self.geometry("640x560")
+        self.geometry("690x670")
         self.minsize(560, 480)
         self.q = queue.Queue()
         self.busy = False
@@ -60,12 +60,20 @@ class App(tk.Tk):
         ttk.Button(f, text="Refresh", command=self.refresh_ports).grid(row=0, column=3, **pad)
         ttk.Label(f, text="Home Wi-Fi").grid(row=1, column=0, sticky="w", **pad)
         self.ssid = tk.StringVar(value=self.s.get("ssid", ""))
-        self.pw = tk.StringVar(value=self.s.get("pass", ""))
+        self.pw = tk.StringVar(value="")
+        self.s.pop("pass", None)
         ttk.Entry(f, textvariable=self.ssid, width=20).grid(row=1, column=1, sticky="we", **pad)
         ttk.Label(f, text="Password").grid(row=1, column=2, sticky="e", **pad)
         ttk.Entry(f, textvariable=self.pw, width=16, show="•").grid(row=1, column=3, sticky="we", **pad)
-        ttk.Label(f, text="Optional. Leave empty to set the Wi-Fi from your phone later.",
-                  foreground="#777").grid(row=2, column=1, columnspan=3, sticky="w", padx=8)
+        self.writer = tk.StringVar(value="")
+        self.ca = tk.StringVar(value="")
+        ttk.Label(f, text="Writer token").grid(row=2, column=0, sticky="w", **pad)
+        ttk.Entry(f, textvariable=self.writer, show="•", width=34).grid(row=2, column=1,columnspan=3,sticky="we",**pad)
+        ttk.Label(f, text="Trusted CA (DER)").grid(row=3,column=0,sticky="w",**pad)
+        ttk.Entry(f,textvariable=self.ca,width=25).grid(row=3,column=1,columnspan=2,sticky="we",**pad)
+        ttk.Button(f,text="Browse",command=lambda:self.ca.set(filedialog.askopenfilename(filetypes=[("DER CA","*.der"),("All files","*.*")]))).grid(row=3,column=3,**pad)
+        ttk.Label(f,text="For new installation, enter Wi-Fi, writer token and independently verified root CA.",foreground="#777").grid(row=4,column=0,columnspan=4,sticky="w",padx=8)
+        ttk.Label(f,text="Disconnect heater/mains before updating the controller.",foreground="#a02020").grid(row=5,column=0,columnspan=4,sticky="w",padx=8)
         f.columnconfigure(1, weight=1)
 
         self.install_btn = tk.Button(self, text="Install on ESP32", font=("Segoe UI", 13, "bold"), bg=ORANGE,
@@ -118,7 +126,7 @@ class App(tk.Tk):
 
     def save(self):
         self.s.update(ssid=self.ssid.get().strip(), port=self.port_dev() or "")
-        self.s["pass"] = self.pw.get()
+        self.s.pop("pass", None)
         try:
             json.dump(self.s, open(SETTINGS, "w"))
         except Exception:
@@ -207,27 +215,45 @@ class App(tk.Tk):
         return dest
 
     def upload(self, p, ssid, pw):
-        cmd = [PY, "-m", "mpremote", "connect", p]
-        for f in BOARD_FILES:
-            cmd += ["cp", f, ":" + f, "+"]
-        if ssid:
-            cmd += ["exec", "open('wifi.json','w').write(%r)" % json.dumps({"ssid": ssid, "pass": pw}), "+"]
-        cmd += ["reset"]
-        for attempt in range(3):
-            rc, out = self.run("Uploading the incubator program", cmd)
-            if rc == 0 or "could not enter raw repl" not in out.lower():
-                break
-            self.say("Board is starting - trying again in 3 s...")
-            time.sleep(3)
-        if rc != 0:
-            self.explain(out)
-        return rc == 0
+        # Stage secrets in temporary local files, not command arguments or logs.
+        with tempfile.TemporaryDirectory() as staging:
+            cmd = [PY, "-m", "mpremote", "connect", p]
+            for f in BOARD_FILES:
+                cmd += ["cp", f, ":" + f, "+"]
+            for name, value in (("wifi.json", {"ssid":ssid,"pass":pw} if ssid else None),
+                                ("secure_writer.json", self.writer_snapshot or None)):
+                if value is not None:
+                    local = os.path.join(staging, name)
+                    with open(local, "w", encoding="utf-8") as handle:
+                        json.dump(value,handle)
+                    cmd += ["cp", local, ":"+name, "+"]
+            if self.ca_snapshot:
+                cmd += ["cp", self.ca_snapshot, ":cloud-ca.der", "+"]
+            cmd += ["reset"]
+            for attempt in range(3):
+                rc, out = self.run("Uploading secure controller files", cmd)
+                if rc == 0 or "could not enter raw repl" not in out.lower():
+                    break
+                time.sleep(3)
+            if rc != 0:
+                self.explain(out)
+            return rc == 0
 
     def job(self, steps):
         if self.busy:
             return
         p = self.port_dev()
         ssid, pw = self.ssid.get().strip(), self.pw.get()
+        self.writer_snapshot = self.writer.get().strip().lower()
+        self.ca_snapshot = self.ca.get().strip()
+        if self.writer_snapshot and not re.fullmatch(r'[0-9a-f]{64}', self.writer_snapshot):
+            messagebox.showerror('Invalid token','The writer token must be 64 lowercase hex characters.')
+            return
+        if self.ca_snapshot and not os.path.isfile(self.ca_snapshot):
+            messagebox.showerror('CA file','Select the independently verified DER root certificate.')
+            return
+        if not messagebox.askokcancel('Disconnect loads','Disconnect the heater and mains loads before continuing. This firmware is a bench-test candidate.'):
+            return
         if not p and have("serial"):
             messagebox.showwarning("No board", "Plug the ESP32 with a data USB cable and press Refresh.\n\n"
                                    "Nothing shows up? Install the CP210x or CH340 USB driver.")
@@ -245,16 +271,18 @@ class App(tk.Tk):
                 ok = False
             if ok:
                 self.say("\nDone! The incubator is running.", "ok")
-                self.set_status("Done! " + ("It joins %s now. Open the app and tap Find incubator." % ssid
-                                            if ssid else
-                                            "On your phone, join the Wi-Fi 'Incubator-...' (password: incubator)."),
-                                "#208030")
+                self.set_status("Done! Verify secure HTTPS on the bench; pair using the separate reader token.", "#208030")
             else:
                 self.set_status("Stopped - read the red lines below.", "#c03030")
             self.after(0, lambda: self.set_busy(False))
         threading.Thread(target=work, daemon=True).start()
 
     def install(self):
+        if not self.ssid.get().strip() or not self.writer.get().strip() or not self.ca.get().strip():
+            messagebox.showwarning("Provisioning","New installation requires Wi-Fi, a writer token and verified DER CA.")
+            return
+        if not messagebox.askyesno("Erase ESP32","Full installation erases existing firmware and settings. Prefer Update code for a configured test board. Continue?"):
+            return
         def steps(p, ssid, pw):
             self.set_status("1/4  Getting tools ready...")
             if not self.ensure_tools():
