@@ -25,6 +25,13 @@ class Safety(unittest.TestCase):
     def test_sensor_failed_turns_off_manual_without_delay(self):
         n,w=harness(); n['read_sensor'](); n['control']()
         self.assertFalse(n['state']['ok']); self.assertFalse(w['lamp'])
+    def test_invalid_sample_turns_off(self):
+        class BadValue:
+            def measure(self): pass
+            def temperature(self): return float('nan')
+            def humidity(self): return 50
+        n,w=harness(); n['sensor']=BadValue(); n['read_sensor'](); n['control']()
+        self.assertFalse(n['state']['ok']); self.assertFalse(w['lamp'])
     def test_overtemp_turns_off_without_delay(self):
         n,w=harness(); n['state']['t']=39.5; n['control']()
         self.assertFalse(w['lamp']); self.assertTrue(w['fan'])

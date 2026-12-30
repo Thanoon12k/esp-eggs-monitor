@@ -119,8 +119,12 @@ def read_sensor():
     global fails
     try:
         sensor.measure()
-        state["t"] = round(sensor.temperature(), 1)
-        state["h"] = round(sensor.humidity(), 1)
+        t = round(sensor.temperature(), 1)
+        h = round(sensor.humidity(), 1)
+        if not (-40 <= t <= 80 and 0 <= h <= 100):
+            raise ValueError("invalid sensor sample")
+        state["t"] = t
+        state["h"] = h
         state["ok"] = True
         fails = 0
     except Exception:
@@ -260,12 +264,14 @@ async def main():
     print("Incubator secure firmware %d; USB setup required" % FW)
     connect_wifi()
     _thread.start_new_thread(cloud_worker, ())
+    watchdog = machine.WDT(timeout=8000)
     n = 0
     while True:
         try:
             read_sensor()
             consume_cloud()
             control()
+            watchdog.feed()
             if n % 120 == 0:      # every 5 min (loop runs every 2.5 s)
                 record_history()
             if n % 4 == 0:        # 10 s

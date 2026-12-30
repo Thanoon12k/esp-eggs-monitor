@@ -223,12 +223,10 @@ class MonitorHandler extends TaskHandler {
       try {
         final j = await rpc('incubator_get', {'p_key': key});
         if (j is Map) {
-          if (state == null) {
-            state = Map<String, dynamic>.from(j['state'] as Map);
-            final seen = DateTime.tryParse('${j['seen_at']}');
-            final now = DateTime.tryParse('${j['now']}');
-            if (seen != null && now != null) seenAt = DateTime.now().subtract(now.difference(seen));
-          }
+          state = Map<String, dynamic>.from(j['state'] as Map);
+          final seen = DateTime.tryParse('${j['seen_at']}');
+          final now = DateTime.tryParse('${j['now']}');
+          if (seen != null && now != null) seenAt = DateTime.now().subtract(now.difference(seen));
           batches = [
             for (final r in (j['batches'] as List? ?? const []))
               if (r is Map && r['data'] is Map)
