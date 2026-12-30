@@ -272,14 +272,9 @@ class MoreScreen extends StatelessWidget {
             ].join(' · ')),
           ),
           ListTile(
-            leading: const Icon(Icons.router_outlined),
-            title: Text(tr('address')),
-            subtitle: Text(inc.addr.isEmpty ? '—' : inc.addr),
-          ),
-          ListTile(
             leading: const Icon(Icons.key_outlined),
             title: Text(tr('device_key')),
-            subtitle: Text('${inc.key}\n${tr('device_key_hint')}'),
+            subtitle: Text(tr('device_key_hint')),
             isThreeLine: true,
             trailing: const Icon(Icons.copy_rounded),
             onTap: () {
@@ -293,7 +288,7 @@ class MoreScreen extends StatelessWidget {
             onTap: () async {
               if (await confirm(context, tr('forget'), tr('forget_q')) && context.mounted) {
                 Navigator.popUntil(context, (r) => r.isFirst);
-                incubator.forget();
+                await incubator.forget();
               }
             },
           ),

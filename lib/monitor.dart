@@ -32,8 +32,8 @@ NotificationDetails get alarmDetails => NotificationDetails(
         category: AndroidNotificationCategory.alarm,
         audioAttributesUsage: AudioAttributesUsage.alarm,
         sound: const UriAndroidNotificationSound('content://settings/system/alarm_alert'),
-        fullScreenIntent: true,
-        visibility: NotificationVisibility.public,
+        fullScreenIntent: false,
+        visibility: NotificationVisibility.private,
         enableVibration: true,
         vibrationPattern: Int64List.fromList([0, 800, 400, 800, 400, 800]),
         additionalFlags: Int32List.fromList([4]), // FLAG_INSISTENT: keep ringing
@@ -67,8 +67,8 @@ void initMonitorService() {
     iosNotificationOptions: const IOSNotificationOptions(showNotification: false, playSound: false),
     foregroundTaskOptions: ForegroundTaskOptions(
       eventAction: ForegroundTaskEventAction.repeat(20000),
-      autoRunOnBoot: true,
-      autoRunOnMyPackageReplaced: true,
+      autoRunOnBoot: false,
+      autoRunOnMyPackageReplaced: false,
       allowWakeLock: true,
       allowWifiLock: true,
     ),
@@ -79,7 +79,7 @@ void initMonitorService() {
 Future<void> syncMonitorService({bool askPermissions = false}) async {
   if (!Platform.isAndroid) return;
   final prefs = await SharedPreferences.getInstance();
-  final paired = (prefs.getString('key') ?? '').isNotEmpty;
+  final paired = (await storedReaderKey()).isNotEmpty;
   final enabled = loadAlarmPrefs(prefs).enabled;
   final running = await FlutterForegroundTask.isRunningService;
   if (!paired || !enabled) {
@@ -89,9 +89,6 @@ Future<void> syncMonitorService({bool askPermissions = false}) async {
   if (askPermissions) {
     if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
       await FlutterForegroundTask.requestNotificationPermission();
-    }
-    if (!await FlutterForegroundTask.isIgnoringBatteryOptimizations) {
-      await FlutterForegroundTask.requestIgnoreBatteryOptimization();
     }
   }
   if (running) return;
@@ -204,27 +201,19 @@ class MonitorHandler extends TaskHandler {
       final p = _prefs!;
       await p.reload();
       lang.value = p.getString('lang') ?? lang.value;
-      final key = p.getString('key') ?? '';
+      final key = await storedReaderKey();
       if (key.isEmpty) return;
       final a = loadAlarmPrefs(p);
       if (!a.enabled) {
         await FlutterForegroundTask.stopService();
         return;
       }
-      final addr = p.getString('addr') ?? '';
 
       // Readings: the ESP32 directly, else the cloud.
       Map<String, dynamic>? state;
       DateTime? seenAt;
       List<Batch> batches = _cachedBatches(p);
       var turnTimes = _cachedTurnTimes(p);
-      if (addr.isNotEmpty) {
-        final j = await probe(addr, timeout: const Duration(seconds: 4));
-        if (j != null && j['key'] == key) {
-          state = j;
-          seenAt = DateTime.now();
-        }
-      }
       try {
         final j = await rpc('incubator_get', {'p_key': key});
         if (j is Map) {
