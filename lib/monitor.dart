@@ -91,6 +91,10 @@ Future<void> syncMonitorService({bool askPermissions = false}) async {
       await FlutterForegroundTask.requestNotificationPermission();
     }
   }
+  if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
+    if (running) await FlutterForegroundTask.stopService();
+    return;
+  }
   if (running) return;
   await FlutterForegroundTask.startService(
     serviceId: 300,
@@ -104,15 +108,17 @@ Future<void> syncMonitorService({bool askPermissions = false}) async {
 
 AlarmPrefs loadAlarmPrefs(SharedPreferences p) {
   try {
-    return AlarmPrefs.fromJson(Map<String, dynamic>.from(jsonDecode(p.getString('alarm') ?? '{}') as Map));
+    final data = p.getString('alarm_v3');
+    if (data == null) return AlarmPrefs()..enabled = false;
+    return AlarmPrefs.fromJson(Map<String, dynamic>.from(jsonDecode(data) as Map));
   } catch (_) {
-    return AlarmPrefs();
+    return AlarmPrefs()..enabled = false;
   }
 }
 
 Future<void> saveAlarmPrefs(AlarmPrefs a) async {
   final p = await SharedPreferences.getInstance();
-  await p.setString('alarm', jsonEncode(a.toJson()));
+  await p.setString('alarm_v3', jsonEncode(a.toJson()));
   FlutterForegroundTask.sendDataToTask('reload');
 }
 
@@ -234,9 +240,9 @@ class MonitorHandler extends TaskHandler {
       } catch (_) {}
       if (state == null && seenAt == null) {
         // Neither the ESP32 nor the cloud answered: the phone itself is offline. Use the last report.
-        seenAt = DateTime.tryParse(p.getString('mon_seen') ?? '');
+        seenAt = DateTime.tryParse(p.getString('mon_seen_v3') ?? '');
       } else if (seenAt != null) {
-        p.setString('mon_seen', seenAt.toIso8601String());
+        p.setString('mon_seen_v3', seenAt.toIso8601String());
       }
 
       final s = state ?? const <String, dynamic>{};

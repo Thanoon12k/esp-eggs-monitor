@@ -7,10 +7,7 @@ PIN_LAMP = 21           # relay 1: heat lamp
 PIN_FAN = 22            # relay 2: fan
 RELAY_ACTIVE_LOW = True # relay switches ON when the pin is LOW
 
-# ---- Setup Wi-Fi (opens when the incubator is not on your home Wi-Fi) ----
-SETUP_AP_PASSWORD = "incubator"   # at least 8 characters
-
-# ---- Cloud (watch from anywhere). Public values; set CLOUD_URL = "" for home Wi-Fi only ----
+# ---- Cloud (watch from anywhere). Public values; set CLOUD_URL = "" to disable telemetry ----
 CLOUD_URL = "https://axncazensmjdqpczvzwf.supabase.co"
 CLOUD_KEY = "sb_publishable_7hGIGHFa1mcWPMI8mEZKGw_-wgkkSYT"
 

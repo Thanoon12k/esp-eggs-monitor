@@ -286,6 +286,8 @@ class Incubator extends ChangeNotifier {
     final String res;
     try {
       res = await rpc('incubator_set_pin', {'p_key': key, 'p_old': pin, 'p_new': newPin}) as String;
+    } on AdminError {
+      rethrow;
     } catch (_) {
       throw AdminError('offline');
     }
@@ -413,6 +415,7 @@ class Incubator extends ChangeNotifier {
     try {
       final result = await rpc('incubator_get', {'p_key': candidate});
       if (result is! Map) return false;
+      await _prefs?.remove('mon_seen_v3');
       await secureStorage.write(key: 'egg_v3_reader', value: candidate);
       key = candidate;
       addr = '';
@@ -449,7 +452,7 @@ class Incubator extends ChangeNotifier {
     _outboxApp = null;
     app = {};
     link = Link.offline;
-    for (final k in ['key', 'addr', 'state', 'pin', 'has_admin', 'batches', 'app', 'outbox', 'outbox_app']) {
+    for (final k in ['key', 'addr', 'state', 'pin', 'has_admin', 'batches', 'app', 'outbox', 'outbox_app', 'mon_seen_v3','alarm_v3']) {
       _prefs?.remove(k);
     }
     notifyListeners();
